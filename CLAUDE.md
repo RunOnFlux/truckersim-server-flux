@@ -26,6 +26,11 @@ docker run --rm -v "$PWD:/mnt" -w /mnt koalaman/shellcheck:stable -x scripts/*.s
 - **Stop with SIGINT.** The stand-in server in the image test is Python: a background bash cannot
   trap SIGINT.
 - **The ATS server needs two `app_update`s** after `app_info_update` ("Missing configuration").
+- **Steam refuses an anonymous login the manifest of any build but the public one**, and SteamCMD needs the installed
+  build's manifest to update from it. So SteamCMD's `depotcache` (`/root/.local/share/Steam`, the image runs as root) is a
+  link to `$FLUX_SERVER_DIR/flux-steam/depotcache` (`flux_link_depotcache`). An update that still ends `state is 0x6` is
+  retried once as a new install over the files (the `appmanifest` kept as `.pre-fresh`, put back if it does not finish,
+  a stop included). A stop during the download makes `update_server` return 2 (a stop, not exit 42).
 - **The log, not stdout**, has the `[MP]` lines the roster is read from.
 - **Each run gets its own server.log.txt** (rotate_log before the exec): never read the previous
   run's lines for readiness or the roster. The parser keeps its place in /tmp.

@@ -29,6 +29,12 @@ FLUX_UPDATE_FAILED="${FLUX_UPDATE_FAILED:-${FLUX_STATE_DIR}/update-failed}"
 FLUX_GAME_LOG_DIR="${FLUX_GAME_LOG_DIR:-${FLUX_LOG_DIR}/game}"
 FLUX_GAME_LOG_KEEP="${FLUX_GAME_LOG_KEEP:-5}"
 
+# SteamCMD's own folder. logs/content_log.txt says why an update job failed where its console does
+# not; depotcache/ holds the manifest of each installed depot build, which SteamCMD needs to update
+# from that build (flux_link_depotcache).
+FLUX_STEAM_HOME="${FLUX_STEAM_HOME:-${HOME}/.local/share/Steam}"
+FLUX_STEAM_CONTENT_LOG="${FLUX_STEAM_CONTENT_LOG:-${FLUX_STEAM_HOME}/logs/content_log.txt}"
+
 # $1 = SCS_GAME. Prints "<steam app> <binary> <home folder>", or returns 1 for an unknown game.
 flux_scs_game() {
   case "${1,,}" in
@@ -241,6 +247,36 @@ flux_prune() {
 flux_installed_build() {
   [ -f "$1" ] || return 0
   awk -F'"' '$2 == "buildid" { print $4; exit }' "$1"
+}
+
+# $1 = SteamCMD's depotcache path, $2 = a folder on the install volume. Makes $1 a link to $2, keeping
+# what $1 already held. SteamCMD updates an installed build from that build's depot manifest; when the
+# manifest is not in its depotcache it asks Steam for it, and Steam refuses an anonymous login every
+# manifest but the public branch's current one. The cache therefore lives as long as the install it
+# describes, not as long as the container.
+flux_link_depotcache() {
+  mkdir -p "$2" || return 1
+  [ -L "$1" ] && [ "$(readlink "$1")" = "$2" ] && return 0
+  if [ -d "$1" ] && [ ! -L "$1" ]; then
+    cp -pR "$1"/. "$2"/ || return 1
+    rm -rf "$1"
+  fi
+  mkdir -p "$(dirname "$1")" && ln -sfn "$2" "$1"
+}
+
+# $1 = a file. Prints its size in bytes, 0 when it does not exist.
+flux_file_size() {
+  if [ -f "$1" ]; then wc -c <"$1" | tr -d ' '; else echo 0; fi
+}
+
+# stdin = lines of SteamCMD's content log, $1 = the app. True when Steam refused the request code
+# for one of the app's depot manifests: the installed build's manifest is not in the depotcache, so
+# no update can succeed while appmanifest_<app>.acf names that build.
+flux_manifest_denied() {
+  awk -v app="BYldRequestDepotManifest(App: $1," '
+    index($0, app) && index($0, "Failed to get manifest request code, '"'"'Access Denied'"'"'") { found = 1 }
+    END { exit !found }
+  '
 }
 
 # stdin = steamcmd +app_info_print output. Prints the public branch's buildid.

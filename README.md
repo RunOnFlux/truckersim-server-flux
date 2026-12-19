@@ -69,6 +69,10 @@ cargo in convoys).
 
 - ~1.3 GB install; up 3 s after start; ~275 MB RAM and ~5% of a core idle; `docker stop` 1.9 s.
 - The ATS download answers "Missing configuration" to a first `app_update`; the second works.
+- SteamCMD's depot cache is kept on the install volume (`flux-steam/depotcache`): it holds the installed build's manifest,
+  which an update starts from and which Steam refuses an anonymous login once a newer build is public. An update that
+  still ends `state is 0x6` is done once as a new install over the installed files (at worst the ~1.3 GB install is
+  downloaded again, in place); the `appmanifest` is kept as `.pre-fresh` and put back if that does not finish.
 - The server rewrites `server_config.sii` at start (and clamps `max_players` to
   `g_max_convoy_size`): both files are written from the settings on every start.
 - `[MP]` lines go to `server.log.txt`, not to stdout. `[MP] State: ...; Players: N` every ~3 minutes is

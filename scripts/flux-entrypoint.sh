@@ -102,26 +102,52 @@ run_steamcmd() {
 }
 
 update_server() {
-  local attempt
-  if flux_truthy "${SKIP_UPDATE:-}" && [ -x "${s}/bin/linux_x64/${binary}" ]; then
+  local attempt seen fresh=0 refused exe="${s}/bin/linux_x64/${binary}" acf="${s}/steamapps/appmanifest_${app}.acf"
+  if flux_truthy "${SKIP_UPDATE:-}" && [ -x "${exe}" ]; then
     flux_log "SKIP_UPDATE is set: not updating the server files"
     return 0
   fi
   scs state updating "Downloading the server from Steam"
   flux_log "updating the server from Steam (app ${app})"
+  if ! flux_link_depotcache "${FLUX_STEAM_HOME}/depotcache" "${s}/flux-steam/depotcache"; then
+    flux_log "WARN could not keep SteamCMD's depotcache on the install volume"
+  fi
+  # A stop in the middle of a fresh install leaves the old build's record only as .pre-fresh.
+  [ ! -f "${acf}" ] && [ -f "${acf}.pre-fresh" ] && [ -x "${exe}" ] && cp -f "${acf}.pre-fresh" "${acf}"
   for attempt in 1 2 3 4 5; do
+    seen="$(flux_file_size "${FLUX_STEAM_CONTENT_LOG}")"
     # app_update twice after app_info_update: the American Truck Simulator server answered
     # "Missing configuration" to a single one (measured), the second succeeds.
     if run_steamcmd +force_install_dir "${s}" +login anonymous +app_info_update 1 +app_update "${app}" +app_update "${app}" +quit \
-      && [ -x "${s}/bin/linux_x64/${binary}" ]; then
-      flux_log "server build $(flux_installed_build "${s}/steamapps/appmanifest_${app}.acf")"
+      && [ -x "${exe}" ]; then
+      rm -f "${acf}.pre-fresh"
+      flux_log "server build $(flux_installed_build "${acf}")"
       return 0
     fi
-    [ "${terminating}" = "1" ] && return 1
+    [ "${terminating}" = "1" ] && break
+    if grep -aqE "state is 0x6( |$)" /tmp/steamcmd.log && [ "${fresh}" = "0" ] && [ -f "${acf}" ]; then
+      # An update from build A to B needs A's depot manifests (the depotcache, kept on this volume
+      # above). When they are gone Steam does not hand an old manifest to an anonymous login, and
+      # a retry does not get past it: only an install over the top without A's record does.
+      # Once per update.
+      refused=""
+      if tail -c +"$((seen + 1))" "${FLUX_STEAM_CONTENT_LOG}" 2>/dev/null | flux_manifest_denied "${app}"; then
+        refused=" (Steam refused the manifest of build $(flux_installed_build "${acf}"))"
+      fi
+      fresh=1
+      [ -f "${acf}.pre-fresh" ] || cp -f "${acf}" "${acf}.pre-fresh"
+      rm -rf "${acf}" "${s}/steamapps/downloading" "${s}/steamapps/temp"
+      flux_log "WARN the installed build cannot be updated${refused}; updating as a new install over its files"
+      continue
+    fi
     flux_log "WARN steamcmd failed (attempt ${attempt}/5): $(grep -vE '^\s*$' /tmp/steamcmd.log | tail -3 | tr '\n' ' ')"
     sleep 5
   done
-  if [ -x "${s}/bin/linux_x64/${binary}" ]; then
+  # The install over the top did not finish: put the old build's record back, so the update
+  # watcher still knows which build is running.
+  [ "${fresh}" = "1" ] && [ -f "${acf}.pre-fresh" ] && cp -f "${acf}.pre-fresh" "${acf}"
+  [ "${terminating}" = "1" ] && return 2
+  if [ -x "${exe}" ]; then
     flux_log "WARN could not update from Steam; starting the build already installed"
     return 0
   fi
@@ -224,7 +250,8 @@ start_generation() {
   generation=$((generation + 1))
   export FLUX_GENERATION="${generation}"
   rm -f "${FLUX_RESTART_MARKER}"
-  update_server || return 1
+  update_server
+  case $? in 0) ;; 2) return 2 ;; *) return 1 ;; esac
   [ "${terminating}" = "1" ] && return 2
   check_update_target
   if [ -f "${FLUX_RESTORE_MARKER}" ]; then
