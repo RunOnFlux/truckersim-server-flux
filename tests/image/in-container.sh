@@ -163,6 +163,27 @@ check "ATS: the status says the game" "ats" "$(SCS_GAME=ats FLUX_DATA_DIR=${ats_
 kill -TERM "${entry}"
 check "ATS: a stop ends the supervisor" "0" "$(status wait_for '! kill -0 ${entry} 2>/dev/null' 20)"
 
+# --- A stop during the pause between failed Steam attempts ---------------------------------------
+# SteamCMD fails at once and the game is not installed: the stop must end the container at once
+# (stopped, exit 0), not after the 5 s pause, and no further attempt may start.
+mv /usr/local/bin/steamcmd /usr/local/bin/steamcmd.real
+rm -f /tmp/pause-calls
+printf '#!/bin/bash\necho x >>/tmp/pause-calls\necho "Error! No connection"\nexit 8\n' >/usr/local/bin/steamcmd
+chmod +x /usr/local/bin/steamcmd
+pause_data=/tmp/pause-data
+SCS_GAME=ets2 FLUX_DATA_DIR="${pause_data}" FLUX_STATE_DIR="${pause_data}/flux" FLUX_SERVER_DIR=/tmp/pause-server \
+  FLUX_UPDATE_TARGET="${pause_data}/flux/update-target" FLUX_UPDATE_FAILED="${pause_data}/flux/update-failed" \
+  /opt/flux/flux-entrypoint.sh >/tmp/entry-pause.log 2>&1 &
+pause_pid=$!
+check "a failed attempt is logged" "0" "$(status wait_for 'grep -q "steamcmd failed (attempt 1/5)" /tmp/entry-pause.log' 20)"
+kill -TERM "${pause_pid}"
+check "a stop during the pause ends the supervisor at once" "0" "$(status wait_for '! kill -0 ${pause_pid} 2>/dev/null' 3)"
+wait "${pause_pid}"
+check "with exit 0" "0" "$?"
+check "and no next attempt starts (one steamcmd call only)" "1" "$(wc -l </tmp/pause-calls)"
+check "and says stopped" "stopped" "$(state "${pause_data}" state)"
+mv -f /usr/local/bin/steamcmd.real /usr/local/bin/steamcmd
+
 # --- Steam updates: the depot cache lives on the install volume ----------------------------------
 # One container start: until the server runs, then a stop. $1 = the log.
 start_once() {

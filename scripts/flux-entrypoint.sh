@@ -115,6 +115,7 @@ update_server() {
   # A stop in the middle of a fresh install leaves the old build's record only as .pre-fresh.
   [ ! -f "${acf}" ] && [ -f "${acf}.pre-fresh" ] && [ -x "${exe}" ] && cp -f "${acf}.pre-fresh" "${acf}"
   for attempt in 1 2 3 4 5; do
+    [ "${terminating}" = "1" ] && break
     seen="$(flux_file_size "${FLUX_STEAM_CONTENT_LOG}")"
     # app_update twice after app_info_update: the American Truck Simulator server answered
     # "Missing configuration" to a single one (measured), the second succeeds.
@@ -141,7 +142,10 @@ update_server() {
       continue
     fi
     flux_log "WARN steamcmd failed (attempt ${attempt}/5): $(grep -vE '^\s*$' /tmp/steamcmd.log | tail -3 | tr '\n' ' ')"
-    sleep 5
+    # In the background, waited for: a stop during the pause is handled at once (and the next
+    # attempt, possibly the whole install, is not started).
+    sleep 5 &
+    wait $!
   done
   # The install over the top did not finish: put the old build's record back, so the update
   # watcher still knows which build is running.
